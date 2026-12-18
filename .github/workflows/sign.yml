@@ -1,0 +1,153 @@
+# GlassForSlabs 重签名：GitHub 云端 Mac 上用分发证书 + Ad Hoc 描述文件重签上游 IPA。
+# 触发：只手动 Run workflow（workflow_dispatch）。
+# 签名：Apple Distribution 证书（IOS_DIST_P12，分发证书 7292RVWXNM，与 Erosion /
+#   HentaiPark 同一张）+ Ad Hoc 描述文件（IOS_PROV_PROFILE_GLASSFORSLABS，
+#   App ID com.qiuyuebai.glassforslabs，描述文件「GlassForSlabs Ad Hoc」）。
+# 做法：解压仓库根目录 GlassForSlabs.ipa（上游 v2.1 未签名包，原包名
+#   com.vct.glassforslabs），把 CFBundleIdentifier 改成 com.qiuyuebai.glassforslabs，
+#   用描述文件里的完整 Entitlements 签 App 本体（不加 App Group，作者说明加了会
+#   白屏闪退），嵌入描述文件，打包成 ota/GlassForSlabs-signed.ipa，生成
+#   ota/manifest.plist（IPA URL 指向自托管 Funnel），最后把 ota/ 提交回 main。
+name: Resign IPA (Ad Hoc)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4.4.0
+
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then XCODE=/Applications/Xcode.app; fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install signing certificate
+        env:
+          P12_B64: ${{ secrets.IOS_DIST_P12 }}
+          P12_PASS: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          echo "$P12_B64" | base64 -d > /tmp/dist.p12
+          security create-keychain -p "" build.keychain
+          security set-keychain-settings -lut 3600 build.keychain
+          security unlock-keychain -p "" build.keychain
+          security import /tmp/dist.p12 -k build.keychain -P "$P12_PASS" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" build.keychain
+          security list-keychains -d user -s build.keychain
+          security find-identity -v -p codesigning build.keychain
+
+      - name: Install provisioning profile
+        env:
+          PROV_B64: ${{ secrets.IOS_PROV_PROFILE_GLASSFORSLABS }}
+        run: |
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$PROV_B64" | base64 -d > "$HOME/Library/MobileDevice/Provisioning Profiles/glassforslabs_adhoc.mobileprovision"
+          ls -la "$HOME/Library/MobileDevice/Provisioning Profiles/"
+
+      - name: Unpack IPA and retarget bundle ID
+        run: |
+          rm -rf build && mkdir -p build
+          ditto -x -k GlassForSlabs.ipa build/unpacked
+          APP=$(ls -d build/unpacked/Payload/*.app)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "Found app: $APP"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.qiuyuebai.glassforslabs" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          ls -la "$APP"
+
+      - name: Sign app and package IPA (Ad Hoc)
+        run: |
+          APP="$APP"
+          codesign --remove "$APP" || true
+          rm -rf "$APP/_CodeSignature" "$APP/embedded.mobileprovision"
+          cp "$HOME/Library/MobileDevice/Provisioning Profiles/glassforslabs_adhoc.mobileprovision" "$APP/embedded.mobileprovision"
+          python3 - <<'PYEOF'
+          import os, plistlib
+          app = os.environ["APP"]
+          data = open(os.path.join(app, "embedded.mobileprovision"), "rb").read()
+          start = data.find(b'<?xml')
+          end = data.rfind(b'</plist>') + len(b'</plist>')
+          pl = plistlib.loads(data[start:end])
+          with open("/tmp/full.entitlements", "wb") as f:
+              plistlib.dump(pl["Entitlements"], f)
+          print("Full entitlements from profile:", pl["Entitlements"])
+          PYEOF
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" \( -name "*.framework" -o -name "*.dylib" \) -print0 |
+              sort -z -r |
+              while IFS= read -r -d '' item; do
+                echo "Signing $item"
+                codesign --force --sign "Apple Distribution" --timestamp=none "$item"
+              done
+          fi
+          codesign --force --sign "Apple Distribution" --entitlements /tmp/full.entitlements --generate-entitlement-der --timestamp=none "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -d --entitlements :- "$APP"
+          mkdir -p ota
+          rm -rf build/Payload && mkdir build/Payload
+          cp -r "$APP" build/Payload/
+          cd build && zip -9r ../ota/GlassForSlabs-signed.ipa Payload
+          cd ..
+          ls -la ota/
+
+      - name: Generate OTA manifest
+        run: |
+          cat > ota/manifest.plist <<'PLISTEOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>assets</key>
+                <array>
+                  <dict>
+                    <key>kind</key>
+                    <string>software-package</string>
+                    <key>url</key>
+                    <string>https://oesp.tail15a791.ts.net/glassforslabs/GlassForSlabs.ipa</string>
+                  </dict>
+                </array>
+                <key>metadata</key>
+                <dict>
+                  <key>bundle-identifier</key>
+                  <string>com.qiuyuebai.glassforslabs</string>
+                  <key>bundle-version</key>
+                  <string>2.1</string>
+                  <key>kind</key>
+                  <string>software</string>
+                  <key>title</key>
+                  <string>直板也要玻璃</string>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          PLISTEOF
+          cat ota/manifest.plist
+
+      - name: Upload signed IPA artifact (fallback if the commit-back step fails)
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: glassforslabs-signed
+          path: ota/GlassForSlabs-signed.ipa
+          retention-days: 30
+
+      - name: Commit OTA files to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ota/GlassForSlabs-signed.ipa ota/manifest.plist
+          git commit -m "更新 OTA 安装包：直板也要玻璃 2.1 (21)（重签名）" || echo "nothing to commit"
+          git push origin HEAD:main
