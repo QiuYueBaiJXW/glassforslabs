@@ -3,7 +3,7 @@
 # 签名：Apple Distribution 证书（IOS_DIST_P12，分发证书 7292RVWXNM，与 Erosion /
 #   HentaiPark 同一张）+ Ad Hoc 描述文件（IOS_PROV_PROFILE_GLASSFORSLABS，
 #   App ID com.qiuyuebai.glassforslabs，描述文件「GlassForSlabs Ad Hoc」）。
-# 做法：解压仓库根目录 GlassForSlabs.ipa（上游 v2.1 未签名包，原包名
+# 做法：解压仓库根目录 GlassForSlabs.ipa（上游 v2.1.1 未签名包，原包名
 #   com.vct.glassforslabs），把 CFBundleIdentifier 改成 com.qiuyuebai.glassforslabs，
 #   用描述文件里的完整 Entitlements 签 App 本体（不加 App Group，作者说明加了会
 #   白屏闪退），嵌入描述文件，打包成 ota/GlassForSlabs-signed.ipa，生成
@@ -124,7 +124,7 @@ jobs:
                   <key>bundle-identifier</key>
                   <string>com.qiuyuebai.glassforslabs</string>
                   <key>bundle-version</key>
-                  <string>2.1</string>
+                  <string>2.1.1</string>
                   <key>kind</key>
                   <string>software</string>
                   <key>title</key>
@@ -149,5 +149,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add ota/GlassForSlabs-signed.ipa ota/manifest.plist
-          git commit -m "更新 OTA 安装包：直板也要玻璃 2.1 (21)（重签名）" || echo "nothing to commit"
+          git commit -m "更新 OTA 安装包：直板也要玻璃 2.1.1 (22)（重签名）" || echo "nothing to commit"
           git push origin HEAD:main
